@@ -1,38 +1,54 @@
+"""Supabase PostgREST storage for the encrypted LinkedIn OAuth token."""
 import os
-import sqlite3
-from pathlib import Path
-
-DB_PATH = os.getenv("DATABASE_PATH", "/data/linkedin_tokens.sqlite3")
+import httpx
 
 
-def _connect():
-    path = Path(DB_PATH)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(str(path))
-    connection.execute(
-        """CREATE TABLE IF NOT EXISTS token_store (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            token TEXT NOT NULL,
-            expires_at INTEGER NOT NULL
-        )"""
-    )
-    return connection
+def _config():
+    url = os.getenv("SUPABASE_URL", "").rstrip("/")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+    if not url or not key:
+        raise RuntimeError(
+            "Supabase storage is not configured. Set SUPABASE_URL and "
+            "SUPABASE_SERVICE_ROLE_KEY in the Render environment."
+        )
+    return f"{url}/rest/v1/linkedin_tokens", {
+        "apikey": key,
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+    }
 
 
 def save_token(token: str, expires_at: int):
-    with _connect() as db:
-        db.execute(
-            "INSERT OR REPLACE INTO token_store (id, token, expires_at) VALUES (1, ?, ?)",
-            (token, expires_at),
-        )
+    endpoint, headers = _config()
+    response = httpx.post(
+        endpoint,
+        params={"on_conflict": "id"},
+        headers={**headers, "Prefer": "resolution=merge-duplicates,return=minimal"},
+        json={"id": 1, "token": token, "expires_at": expires_at},
+        timeout=20,
+    )
+    response.raise_for_status()
 
 
 def load_token():
-    with _connect() as db:
-        row = db.execute("SELECT token, expires_at FROM token_store WHERE id = 1").fetchone()
-    return {"token": row[0], "expires_at": row[1]} if row else None
+    endpoint, headers = _config()
+    response = httpx.get(
+        endpoint,
+        params={"select": "token,expires_at", "id": "eq.1", "limit": "1"},
+        headers=headers,
+        timeout=20,
+    )
+    response.raise_for_status()
+    rows = response.json()
+    return rows[0] if rows else None
 
 
 def clear_token():
-    with _connect() as db:
-        db.execute("DELETE FROM token_store WHERE id = 1")
+    endpoint, headers = _config()
+    response = httpx.delete(
+        endpoint,
+        params={"id": "eq.1"},
+        headers={**headers, "Prefer": "return=minimal"},
+        timeout=20,
+    )
+    response.raise_for_status()
